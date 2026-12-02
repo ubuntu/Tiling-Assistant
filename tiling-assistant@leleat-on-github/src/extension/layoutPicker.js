@@ -156,8 +156,7 @@ export const LayoutPicker = GObject.registerClass({
 
         let positions = [
             0,
-            this._container.get_theme_node().get_padding(St.Side.Bottom) +
-                this.get_theme_node().get_padding(St.Side.BOTTOM),
+            this._getPeekOffset(),
             this.height
         ];
 
@@ -183,6 +182,11 @@ export const LayoutPicker = GObject.registerClass({
         });
     }
 
+    _getPeekOffset() {
+        return this._container.get_theme_node().get_padding(St.Side.BOTTOM) +
+            this.get_theme_node().get_padding(St.Side.BOTTOM);
+    }
+
     onMoving(curX, curY, monitorIndex = global.display.get_current_monitor()) {
         if (this._dragging === false)
             return;
@@ -200,11 +204,17 @@ export const LayoutPicker = GObject.registerClass({
         const monitorArea = Main.layoutManager.monitors[monitorIndex];
         const area = this._getArea(monitorIndex);
 
-        // Use monitorArea.y as the lower bound instead of area.y so the picker
-        // also reveals while the cursor is over a chrome such as the top bar.
+        // Use monitorArea.y as the upper bound so the picker also reveals while
+        // the cursor is over a chrome such as the top bar.
+        const isShown = this._visibility === LayoutPickerVisibility.SHOWN;
+        // While peeking, the picker is translated down by the peek offset, so
+        // its bottom edge (the visible border) is at area.y + peek offset.
+        const bottom = isShown
+            ? area.y + h - paddingBottom
+            : area.y + this._getPeekOffset();
         if (
             curY >= monitorArea.y &&
-            curY <= area.y + h - paddingBottom &&
+            curY <= bottom &&
             curX >= mx + paddingLeft &&
             curX <= mx + w - paddingRight
         )

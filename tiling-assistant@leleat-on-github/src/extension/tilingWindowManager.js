@@ -298,7 +298,7 @@ export class TilingWindowManager {
             }
 
             // Setup the (new) tileGroup to raise tiled windows as a group
-            const topTileGroup = this._getWindowsForBuildingTileGroup(monitor);
+            const topTileGroup = this._getWindowsForBuildingTileGroup(monitor, window);
             this.updateTileGroup(topTileGroup);
             this.saveTileState(window);
 
@@ -650,22 +650,27 @@ export class TilingWindowManager {
                 if (window.get_monitor() !== mon)
                     continue;
 
+                const isTiled = this._isInItsTile(window);
+
                 // Ignore non-tiled windows, which are always-on-top, for the
                 // calculation since they are probably some utility apps etc.
-                if (window.is_above() && !window.isTiled)
+                if (window.is_above() && !isTiled)
                     continue;
 
                 // Find the first not overlapped tile group, if it exists
-                if (window.isTiled) {
+                if (isTiled) {
                     const overlapsIgnoredWindow = ignoredWindows.some(w => {
-                        const rect = w.tiledRect ?? new Rect(w.get_frame_rect());
+                        const rect = this._isInItsTile(w)
+                            ? w.tiledRect : new Rect(w.get_frame_rect());
                         return rect.overlap(window.tiledRect);
                     });
 
-                    if (overlapsIgnoredWindow)
+                    if (overlapsIgnoredWindow) {
                         ignoredWindows.push(window);
-                    else
-                        return this.getTileGroupFor(window);
+                    } else {
+                        return this.getTileGroupFor(window)
+                            .filter(w => this._isInItsTile(w));
+                    }
                 } else {
                     ignoredWindows.push(window);
                 }
@@ -1125,10 +1130,36 @@ export class TilingWindowManager {
         const workArea = window.get_work_area_current_monitor();
         const equalsWA = rect.equal(workArea);
         const equalsTile = window.tiledRect && rect.equal(window.tiledRect);
-        if (window.isTiled && equalsTile || this.isMaximized(window) && equalsWA)
+        if (this._isInItsTile(window) && equalsTile ||
+                this.isMaximized(window) && equalsWA)
             this.untile(window, params);
         else
             this.tile(window, rect, params).catch(logError);
+    }
+
+    /**
+     * A tiled window keeps its tiling props when GNOME or the app itself
+     * maximizes or unmaximizes it, e.g. via the titlebar, so it may no longer
+     * be where its tile is.
+     *
+     * @param {Meta.Window} window
+     * @returns {boolean} whether the window is tiled and still in its tile.
+     */
+    static _isInItsTile(window) {
+        if (!window.isTiled || !window.tiledRect)
+            return false;
+
+        if (window.maximizedHorizontally && window.maximizedVertically)
+            return false;
+
+        // Allow some slack for gaps and windows that resize in steps, like
+        // terminals, or that can't shrink to the tile's size.
+        const tile = window.tiledRect;
+        const frame = new Rect(window.get_frame_rect());
+        const [overlaps, intersection] = tile.intersect(frame);
+        return overlaps &&
+            intersection.area >= tile.area * 0.75 &&
+            intersection.area >= frame.area * 0.75;
     }
 
     /**
@@ -1215,7 +1246,7 @@ export class TilingWindowManager {
      * Gets the top windows, which are supposed to be in a tile group. That
      * means windows, which are tiled, and don't overlap each other.
      */
-    static _getWindowsForBuildingTileGroup(monitor = null) {
+    static _getWindowsForBuildingTileGroup(monitor = null, tiledWindow = null) {
         const openWindows = this.getWindows();
         if (!openWindows.length)
             return [];
@@ -1226,14 +1257,17 @@ export class TilingWindowManager {
             global.display.focus_window?.get_monitor() ??
             openWindows[0].get_monitor();
 
+        // The window that was just tiled may not have its new size yet.
+        const isTiled = w => w === tiledWindow ? w.isTiled : this._isInItsTile(w);
+
         for (const window of openWindows) {
             if (window.get_monitor() !== mon)
                 continue;
 
-            if (window.is_above() && !window.isTiled)
+            if (window.is_above() && !isTiled(window))
                 continue;
 
-            if (window.isTiled) {
+            if (isTiled(window)) {
                 // Window was already checked as part of another's tileGroup.
                 if (ignoredWindows.includes(window) || result.includes(window))
                     continue;
@@ -1242,7 +1276,7 @@ export class TilingWindowManager {
                 // of the 'raise tile group' setting so that once the setting is
                 // enabled the tile groups are already set properly.
 
-                const tileGroup = this.getTileGroupFor(window);
+                const tileGroup = this.getTileGroupFor(window).filter(isTiled);
 
                 // This means `window` is the window that was just tiled and
                 // thus has no tileGroup set at this point yet.
@@ -1253,7 +1287,7 @@ export class TilingWindowManager {
 
                 const tileGroupOverlaps = tileGroup.some(w =>
                     result.some(r => r.tiledRect.overlap(w.tiledRect)) ||
-                    ignoredWindows.some(r => (r.tiledRect ?? new Rect(r.get_frame_rect())).overlap(w.tiledRect)));
+                    ignoredWindows.some(r => (isTiled(r) ? r.tiledRect : new Rect(r.get_frame_rect())).overlap(w.tiledRect)));
 
                 tileGroupOverlaps
                     ? tileGroup.forEach(w => ignoredWindows.push(w))
@@ -1301,17 +1335,19 @@ export class TilingWindowManager {
             if (window.get_monitor() !== mon)
                 continue;
 
-            if (window.is_above() && !window.isTiled)
+            const isTiled = this._isInItsTile(window);
+            if (window.is_above() && !isTiled)
                 continue;
 
-            if (window.isTiled) {
+            if (isTiled) {
                 const wRect = window.tiledRect;
 
                 // If a ignored window in a higher stack order overlaps the
                 // currently tested tiled window, the currently tested tiled
                 // window isn't part of the top tile group.
                 const overlapsIgnoredWindow = ignoredWindows.some(w => {
-                    const rect = w.tiledRect ?? new Rect(w.get_frame_rect());
+                    const rect = this._isInItsTile(w)
+                        ? w.tiledRect : new Rect(w.get_frame_rect());
                     return rect.overlap(wRect);
                 });
                 // Same applies for already grouped windows

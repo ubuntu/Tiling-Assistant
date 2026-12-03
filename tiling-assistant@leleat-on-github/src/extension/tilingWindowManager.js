@@ -1125,10 +1125,36 @@ export class TilingWindowManager {
         const workArea = window.get_work_area_current_monitor();
         const equalsWA = rect.equal(workArea);
         const equalsTile = window.tiledRect && rect.equal(window.tiledRect);
-        if (window.isTiled && equalsTile || this.isMaximized(window) && equalsWA)
+        if (this._isInItsTile(window) && equalsTile ||
+                this.isMaximized(window) && equalsWA)
             this.untile(window, params);
         else
             this.tile(window, rect, params).catch(logError);
+    }
+
+    /**
+     * A tiled window keeps its tiling props when GNOME or the app itself
+     * maximizes or unmaximizes it, e.g. via the titlebar, so it may no longer
+     * be where its tile is.
+     *
+     * @param {Meta.Window} window
+     * @returns {boolean} whether the window is tiled and still in its tile.
+     */
+    static _isInItsTile(window) {
+        if (!window.isTiled || !window.tiledRect)
+            return false;
+
+        if (window.maximizedHorizontally && window.maximizedVertically)
+            return false;
+
+        // Allow some slack for gaps and windows that resize in steps, like
+        // terminals, or that can't shrink to the tile's size.
+        const tile = window.tiledRect;
+        const frame = new Rect(window.get_frame_rect());
+        const [overlaps, intersection] = tile.intersect(frame);
+        return overlaps &&
+            intersection.area >= tile.area * 0.75 &&
+            intersection.area >= frame.area * 0.75;
     }
 
     /**

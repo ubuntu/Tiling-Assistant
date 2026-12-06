@@ -40,6 +40,11 @@ export class TilingWindowManager {
                         );
                     };
                 },
+                // Leaving the maximized state by any other way than this extension (title bar button, double
+                // click, the window's own request) must not leave an untiledRect behind: the next untile() would
+                // restore it as if it were the rect from before the latest maximize.
+                'notify::maximized-horizontally', () => this._dropStaleUntiledRect(window),
+                'notify::maximized-vertically', () => this._dropStaleUntiledRect(window),
                 this
             );
         };
@@ -61,6 +66,29 @@ export class TilingWindowManager {
             this._onWorkspaceRemoved.bind(this),
             this
         );
+    }
+
+    /**
+     * Forgets the untiledRect of a window that this extension no longer holds: not tiled, not maximized with gaps
+     * (tiledRect) and not maximized. The check is deferred to an idle: tile() and untile() unmaximize a window and
+     * use or change its untiledRect in the same call, and a window that is maximized again by then is still held.
+     *
+     * @param {Meta.Window} window
+     */
+    static _dropStaleUntiledRect(window) {
+        GLib.idle_add(GLib.PRIORITY_DEFAULT, () => {
+            try {
+                window.assertExistence();
+            } catch {
+                return GLib.SOURCE_REMOVE;
+            }
+
+            if (window.untiledRect && !window.isTiled && !window.tiledRect &&
+                    !window.maximizedHorizontally && !window.maximizedVertically)
+                window.untiledRect = null;
+
+            return GLib.SOURCE_REMOVE;
+        });
     }
 
     static destroy() {

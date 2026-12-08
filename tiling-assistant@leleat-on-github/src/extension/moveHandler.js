@@ -70,6 +70,7 @@ export default class TilingMoveHandler {
         // The rect the grabbed window will tile to
         // (it may differ from the tilePreview's rect)
         this._tileRect = null;
+        this._transferMonitor = null;
 
         this._favoritePreviews = [];
         this._tilePreview = new TilePreview();
@@ -167,7 +168,7 @@ export default class TilingMoveHandler {
         // keyboard-driven move.
         if (grabOp !== Meta.GrabOp.KEYBOARD_MOVING &&
                 Settings.getBoolean('enable-layout-picker'))
-            this._layoutPicker.onMoveStarted();
+            this._layoutPicker.onMoveStarted(() => this._onMoving(grabOp, window));
 
         // Also work with a window, which was maximized by GNOME natively
         // because it may have been tiled with this extension before being
@@ -269,6 +270,12 @@ export default class TilingMoveHandler {
     }
 
     _onMoveFinished(window) {
+        this._isGrabOp = false;
+        if (this._posChangedId) {
+            window.disconnect(this._posChangedId);
+            this._posChangedId = 0;
+        }
+
         try {
             // Ignore the expected error when the window was destroyed during the grab.
             try {
@@ -277,7 +284,19 @@ export default class TilingMoveHandler {
                 return;
             }
 
-            if (this._tileRect) {
+            if (this._transferMonitor) {
+                const [x, y] = this.getDragCoords();
+                this._layoutPicker.onMoving(x, y);
+                const monitor = this._layoutPicker.targetMonitor;
+                if (monitor === this._transferMonitor) {
+                    const workArea = new Rect(window.get_work_area_for_monitor(monitor.index));
+                    Twm.tile(window, workArea, {
+                        monitorNr: monitor.index,
+                        openTilingPopup: false,
+                        maximizeWithGap: false
+                    }).catch(logError);
+                }
+            } else if (this._tileRect) {
                 // Ctrl-drag to replace some windows in a tile group / create a new tile group
                 // with at least 1 window being part of multiple tile groups.
                 let isCtrlReplacement = false;
@@ -301,25 +320,21 @@ export default class TilingMoveHandler {
                     openTilingPopup: this._currPreviewMode !== MoveModes.ADAPTIVE_TILING,
                     ignoreTA: this._ignoreTA
                 }).catch(logError);
-                this._tileRect = null;
 
                 // Create a new tile group, in which some windows are already part
                 // of a different tile group, with ctrl-(super)-drag. The window may
                 // be maximized by ctrl-super-drag.
                 isCtrlReplacement && window.isTiled && Twm.updateTileGroup(ctrlReplacedTileGroup);
-
-                this._dragSprite = null;
             }
         } finally {
+            this._layoutPicker.onMoveFinished();
+            this._tileRect = null;
+            this._transferMonitor = null;
+            this._dragSprite = null;
             // Leaving it pending would re-enter _edgeTilingPreview() on a destroyed window
             if (this._latestMonitorLockTimerId) {
                 GLib.Source.remove(this._latestMonitorLockTimerId);
                 this._latestMonitorLockTimerId = null;
-            }
-
-            if (this._posChangedId) {
-                window.disconnect(this._posChangedId);
-                this._posChangedId = 0;
             }
 
             this._favoriteLayout = [];
@@ -330,7 +345,6 @@ export default class TilingMoveHandler {
             this._topTileGroup = null;
             this._tilePreview.close();
             this._currPreviewMode = MoveModes.ADAPTIVE_TILING;
-            this._isGrabOp = false;
         }
     }
 
@@ -347,7 +361,9 @@ export default class TilingMoveHandler {
         const [x, y] = this.getDragCoords();
         const currPointerPos = { x, y };
 
-        this._layoutPicker.onMoving(x, y, this._monitorNr);
+        this._layoutPicker.onMoving(x, y);
+        const transferMonitor = this._layoutPicker.targetMonitor;
+        const wasTransferring = this._transferMonitor !== null;
 
         if (lowPerfMode) {
             if (!this._isGrabOp) {
@@ -376,7 +392,8 @@ export default class TilingMoveHandler {
             // Force an early update, if the pointer movement state changed.
             const updateInterval = 500;
             const timeSinceLastUpdate = this._movingTimerDuration * this._movingTimeoutsSinceUpdate;
-            if (timeSinceLastUpdate < updateInterval && !forceMoveUpdate)
+            if (timeSinceLastUpdate < updateInterval && !forceMoveUpdate &&
+                    !transferMonitor && !wasTransferring)
                 return GLib.SOURCE_CONTINUE;
 
             this._movingTimeoutsSinceUpdate = 0;
@@ -425,6 +442,22 @@ export default class TilingMoveHandler {
 
         if (this._currPreviewMode !== newMode)
             this._preparePreviewModeChange(newMode, window);
+
+        this._transferMonitor = transferMonitor;
+        if (transferMonitor) {
+            this._splitRects.clear();
+            this._anchorRect = null;
+            this._tileRect = null;
+            this._currPreviewMode = newMode;
+            if (this._latestPreviewTimerId) {
+                GLib.Source.remove(this._latestPreviewTimerId);
+                this._latestPreviewTimerId = 0;
+            }
+
+            const workArea = window.get_work_area_for_monitor(transferMonitor.index);
+            this._tilePreview.open(window, workArea, transferMonitor.index, {});
+            return GLib.SOURCE_CONTINUE;
+        }
 
         switch (newMode) {
             case MoveModes.IGNORE_TA:
@@ -508,6 +541,9 @@ export default class TilingMoveHandler {
      * @param {Meta.GrabOp} grabOp the current Meta.GrabOp.
      */
     _edgeTilingPreview(window, grabOp) {
+        if (this._transferMonitor)
+            return;
+
         // When switching monitors, provide a short grace period
         // in which the tile preview will stick to the old monitor so that
         // the user doesn't have to slowly inch the mouse to the monitor edge

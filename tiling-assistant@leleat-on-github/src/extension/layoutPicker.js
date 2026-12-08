@@ -1,4 +1,4 @@
-import { Clutter, GLib, GObject, St, Gio } from '../dependencies/gi.js';
+import { Clutter, GLib, GObject, St, Gio, Meta } from '../dependencies/gi.js';
 import { Main } from '../dependencies/shell.js';
 
 import { Settings } from '../common.js';
@@ -27,7 +27,9 @@ export const LayoutPickerTileType = Object.freeze({
     Q2: 6,
     Q3: 7,
     Q4: 8,
-    MAXIMIZE: 9
+    MAXIMIZE: 9,
+    MONITOR_LEFT: 10,
+    MONITOR_RIGHT: 11
 });
 
 // omit '-symbolic.svg' as it is managed by iconPath function already
@@ -76,7 +78,7 @@ export const LayoutPicker = GObject.registerClass({
             'tile-type', 'tile-type', 'tile-type',
             GObject.ParamFlags.READWRITE,
             LayoutPickerTileType.NONE,
-            LayoutPickerTileType.MAXIMIZE,
+            LayoutPickerTileType.MONITOR_RIGHT,
             LayoutPickerTileType.NONE
         )
     }
@@ -105,11 +107,29 @@ export const LayoutPicker = GObject.registerClass({
             // start with icons that appear to be not hovered
             const icon = this._createIcon(config.none);
 
-            config.icon = icon;
             this._icons[group] = icon;
 
             this._container.add_child(icon);
         }
+
+        this._monitorTargets = [
+            {
+                direction: Meta.DisplayDirection.LEFT,
+                tileType: LayoutPickerTileType.MONITOR_LEFT,
+                iconName: 'tile-monitor-left',
+                icon: this._createIcon('tile-monitor-left'),
+                monitorIndex: -1
+            },
+            {
+                direction: Meta.DisplayDirection.RIGHT,
+                tileType: LayoutPickerTileType.MONITOR_RIGHT,
+                iconName: 'tile-monitor-right',
+                icon: this._createIcon('tile-monitor-right'),
+                monitorIndex: -1
+            }
+        ];
+        this._container.insert_child_at_index(this._monitorTargets[0].icon, 0);
+        this._container.add_child(this._monitorTargets[1].icon);
 
         // e.g a dock is enabled and or disabled
         global.display.connectObject('workareas-changed', () => {
@@ -126,10 +146,6 @@ export const LayoutPicker = GObject.registerClass({
             global.display.disconnectObject(this);
             Main.layoutManager.disconnectObject(this);
         }, this);
-
-        // The picker only needs to know when the move it reacts to is over,
-        // so it can hide itself without the move handler having to track it.
-        global.display.connectObject('grab-op-end', () => this.onMoveFinished(), this);
 
         // just in case extension is enabled and disable
         this._updateAllocation(global.display.get_current_monitor());
@@ -177,6 +193,8 @@ export const LayoutPicker = GObject.registerClass({
                 if (this._visibility === LayoutPickerVisibility.SHOWN) {
                     let [curX, curY] = global.get_pointer();
                     this._updateLayoutPickerTileType(curX, curY);
+                    if (this.targetMonitor)
+                        this._onTransferRevealed?.();
                 }
             }
 
@@ -184,7 +202,8 @@ export const LayoutPicker = GObject.registerClass({
     }
 
     onMoving(curX, curY, monitorIndex = global.display.get_current_monitor()) {
-        if (this._dragging === false)
+        const monitorArea = Main.layoutManager.monitors[monitorIndex];
+        if (!this._dragging || !monitorArea)
             return;
 
         this._updateAllocation(monitorIndex);
@@ -197,7 +216,6 @@ export const LayoutPicker = GObject.registerClass({
         let paddingRight = themeNode.get_padding(St.Side.RIGHT);
         let paddingBottom = this.get_theme_node().get_padding(St.Side.BOTTOM);
 
-        const monitorArea = Main.layoutManager.monitors[monitorIndex];
         const area = this._getArea(monitorIndex);
 
         // Use monitorArea.y as the lower bound instead of area.y so the picker
@@ -218,16 +236,25 @@ export const LayoutPicker = GObject.registerClass({
             this._resetTileType();
     }
 
-    onMoveStarted() {
+    onMoveStarted(onTransferRevealed) {
         this._dragging = true;
+        this._onTransferRevealed = onTransferRevealed;
         this._resetTileType();
         this._setVisibility(LayoutPickerVisibility.PEAK);
     }
 
     onMoveFinished() {
         this._dragging = false;
+        this._onTransferRevealed = null;
         this._resetTileType();
         this._setVisibility(LayoutPickerVisibility.HIDDEN);
+    }
+
+    get targetMonitor() {
+        const target = this._monitorTargets.find(
+            ({ tileType, icon }) => tileType === this.tileType && icon.visible
+        );
+        return Main.layoutManager.monitors[target?.monitorIndex] ?? null;
     }
 
     _resetTileType() {
@@ -238,13 +265,18 @@ export const LayoutPicker = GObject.registerClass({
     _setLayoutPickerIcon(tileType) {
         this._clearIcons();
 
-        for (const config of Object.values(ICONS)) {
+        for (const target of this._monitorTargets) {
+            if (target.tileType === tileType)
+                this._updateIcon(target.icon, `${target.iconName}-active`);
+        }
+
+        for (const [group, config] of Object.entries(ICONS)) {
             const iconName = config.states[tileType];
 
             if (!iconName)
                 continue;
 
-            this._updateIcon(config.icon, iconName);
+            this._updateIcon(this._icons[group], iconName);
             break;
         }
     }
@@ -279,8 +311,11 @@ export const LayoutPicker = GObject.registerClass({
     }
 
     _clearIcons() {
-        for (const config of Object.values(ICONS))
-            this._updateIcon(config.icon, config.none);
+        for (const [group, config] of Object.entries(ICONS))
+            this._updateIcon(this._icons[group], config.none);
+
+        for (const target of this._monitorTargets)
+            this._updateIcon(target.icon, target.iconName);
     }
 
     _updateLayoutPickerTileType(curX, curY) {
@@ -295,6 +330,15 @@ export const LayoutPicker = GObject.registerClass({
         curX <= x + w &&
         curY >= y &&
         curY <= y + h;
+
+        for (const target of this._monitorTargets) {
+            if (target.icon.visible && contains(rect(target.icon))) {
+                this.tileType = target.tileType;
+                this._setLayoutPickerIcon(this.tileType);
+                return;
+            }
+        }
+
         const horizontal = rect(this._icons.horizontal);
 
         if (contains(horizontal)) {
@@ -363,6 +407,15 @@ export const LayoutPicker = GObject.registerClass({
         // asking Mutter for its work area.
         if (!Main.layoutManager.monitors[monitorIndex])
             return;
+
+        for (const target of this._monitorTargets) {
+            const neighbor = global.display.get_monitor_neighbor_index(monitorIndex, target.direction);
+            if (target.monitorIndex !== neighbor && this.tileType === target.tileType)
+                this._resetTileType();
+
+            target.monitorIndex = neighbor;
+            target.icon.visible = neighbor >= 0;
+        }
 
         const area = this._getArea(monitorIndex);
 

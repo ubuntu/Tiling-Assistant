@@ -150,13 +150,15 @@ export class TilingWindowManager {
      * @param {boolean} [param.tileGroup=null] forces the creation of this tile group.
      * @param {boolean} [param.fakeTile=false] don't create a new tile group, don't
      *      emit 'tiled' signal or open the Tiling Popup
+     * @param {boolean} [param.maximizeWithGap] overrides the maximize-with-gap setting
      */
     static async tile(window, newRect, {
         openTilingPopup = true,
         ignoreTA = false,
         monitorNr = null,
         skipAnim = false,
-        fakeTile = false
+        fakeTile = false,
+        maximizeWithGap
     } = {}) {
         if (!window || window.is_skip_taskbar())
             return;
@@ -196,7 +198,7 @@ export class TilingWindowManager {
         if (!window.untiledRect)
             window.untiledRect = oldRect;
 
-        if (maximize && !Settings.getBoolean('maximize-with-gap')) {
+        if (maximize && !(maximizeWithGap ?? Settings.getBoolean('maximize-with-gap'))) {
             window.tiledRect = null;
             // It's possible for a window to maximize() to the wrong monitor.
             // This is very easy to reproduce when dragging a window on the

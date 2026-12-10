@@ -70,6 +70,9 @@ export default class TilingMoveHandler {
         // The rect the grabbed window will tile to
         // (it may differ from the tilePreview's rect)
         this._tileRect = null;
+        // The tile of a window untiled at the start of the grab, to put it
+        // back if the grab is canceled
+        this._tileBeforeGrab = null;
 
         this._favoritePreviews = [];
         this._tilePreview = new TilePreview();
@@ -287,6 +290,8 @@ export default class TilingMoveHandler {
     }
 
     _onMoveFinished(window, canceled) {
+        const tileBeforeGrab = this._tileBeforeGrab;
+
         try {
             // Ignore the expected error when the window was destroyed during the grab.
             try {
@@ -351,9 +356,22 @@ export default class TilingMoveHandler {
             this._freeScreenRects = [];
             this._anchorRect = null;
             this._topTileGroup = null;
+            this._tileBeforeGrab = null;
             this._tilePreview.close();
             this._currPreviewMode = MoveModes.ADAPTIVE_TILING;
             this._isGrabOp = false;
+        }
+
+        // After the cleanup: tile() moves the window, and position-changed
+        // would run _onMoving() again
+        if (canceled && tileBeforeGrab?.window === window) {
+            const { rect, untiledRect, monitorNr } = tileBeforeGrab;
+            window.untiledRect = untiledRect;
+            Twm.tile(window, rect, {
+                monitorNr,
+                openTilingPopup: false,
+                skipAnim: true
+            }).catch(logError);
         }
     }
 
@@ -515,6 +533,15 @@ export default class TilingMoveHandler {
     }
 
     _restoreSizeAndRestartGrab(window, grabOp) {
+        if (window.tiledRect) {
+            this._tileBeforeGrab = {
+                window,
+                rect: window.tiledRect,
+                untiledRect: window.untiledRect,
+                monitorNr: window.get_monitor()
+            };
+        }
+
         Twm.untile(window, {
             restoreFullPos: false,
             skipAnim: this._wasMaximizedOnStart

@@ -241,11 +241,13 @@ export default class TilingMoveHandler {
 
                 const id = global.display.connect('grab-op-end', () => {
                     global.display.disconnect(id);
+                    const canceled = this._isMoveCanceled(grabOp);
                     // 'Quick throws' of windows won't create a tile preview since
                     // the timeout for onMoving may not have happened yet. So force
                     // 1 call of the tile preview updates for those quick actions.
-                    this._onMoving(grabOp, window);
-                    this._onMoveFinished(window);
+                    if (!canceled)
+                        this._onMoving(grabOp, window);
+                    this._onMoveFinished(window, canceled);
                 });
 
             // Otherwise we will update the tile preview whenever the window is
@@ -262,19 +264,40 @@ export default class TilingMoveHandler {
 
                 const id = global.display.connect('grab-op-end', () => {
                     global.display.disconnect(id);
-                    this._onMoveFinished(window);
+                    this._onMoveFinished(window, this._isMoveCanceled(grabOp));
                 });
             }
         }
     }
 
-    _onMoveFinished(window) {
+    /**
+     * Mutter ends a pointer move on Escape as well, after putting the window
+     * back where the grab started, and emits 'grab-op-end' while it handles
+     * that key press. A release or another button press ends the move where
+     * it is.
+     *
+     * @param {Meta.GrabOp} grabOp
+     * @returns {boolean}
+     */
+    _isMoveCanceled(grabOp) {
+        const event = Clutter.get_current_event();
+        return grabOp === Meta.GrabOp.MOVING &&
+            event?.type() === Clutter.EventType.KEY_PRESS &&
+            event.get_key_symbol() === Clutter.KEY_Escape;
+    }
+
+    _onMoveFinished(window, canceled) {
         try {
             // Ignore the expected error when the window was destroyed during the grab.
             try {
                 window.assertExistence();
             } catch {
                 return;
+            }
+
+            if (canceled) {
+                this._tileRect = null;
+                this._splitRects.clear();
             }
 
             if (this._tileRect) {

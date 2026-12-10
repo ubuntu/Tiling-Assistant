@@ -150,13 +150,16 @@ export class TilingWindowManager {
      * @param {boolean} [param.tileGroup=null] forces the creation of this tile group.
      * @param {boolean} [param.fakeTile=false] don't create a new tile group, don't
      *      emit 'tiled' signal or open the Tiling Popup
+     * @param {Rect} [param.untiledRect=null] the Rect to restore on untiling,
+     *      if the window has none yet. Defaults to its current Rect.
      */
     static async tile(window, newRect, {
         openTilingPopup = true,
         ignoreTA = false,
         monitorNr = null,
         skipAnim = false,
-        fakeTile = false
+        fakeTile = false,
+        untiledRect = null
     } = {}) {
         if (!window || window.is_skip_taskbar())
             return;
@@ -194,7 +197,7 @@ export class TilingWindowManager {
 
         window.isTiled = !maximize;
         if (!window.untiledRect)
-            window.untiledRect = oldRect;
+            window.untiledRect = untiledRect ?? oldRect;
 
         if (maximize && !Settings.getBoolean('maximize-with-gap')) {
             window.tiledRect = null;

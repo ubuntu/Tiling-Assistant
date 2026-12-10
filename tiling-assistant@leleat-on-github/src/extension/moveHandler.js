@@ -70,6 +70,9 @@ export default class TilingMoveHandler {
         // The rect the grabbed window will tile to
         // (it may differ from the tilePreview's rect)
         this._tileRect = null;
+        // The rect to untile the grabbed window to, if it is tiled at the end
+        // of the grab: where it was before the grab, not where it is dropped
+        this._untiledRect = null;
 
         this._favoritePreviews = [];
         this._tilePreview = new TilePreview();
@@ -216,6 +219,7 @@ export default class TilingMoveHandler {
         // Tile preview
         } else {
             this._isGrabOp = true;
+            this._untiledRect = new Rect(window.get_frame_rect());
             this._monitorNr = global.display.get_current_monitor();
             this._lastMonitorNr = this._monitorNr;
             this._lastPointerPos = { x, y };
@@ -299,7 +303,8 @@ export default class TilingMoveHandler {
                 Twm.tile(window, this._tileRect, {
                     monitorNr: this._monitorNr,
                     openTilingPopup: this._currPreviewMode !== MoveModes.ADAPTIVE_TILING,
-                    ignoreTA: this._ignoreTA
+                    ignoreTA: this._ignoreTA,
+                    untiledRect: this._untiledRect
                 }).catch(logError);
                 this._tileRect = null;
 
@@ -331,6 +336,7 @@ export default class TilingMoveHandler {
             this._tilePreview.close();
             this._currPreviewMode = MoveModes.ADAPTIVE_TILING;
             this._isGrabOp = false;
+            this._untiledRect = null;
         }
     }
 
@@ -492,12 +498,16 @@ export default class TilingMoveHandler {
     }
 
     _restoreSizeAndRestartGrab(window, grabOp) {
+        // untile() clears it, and restores only the size here, at the pointer
+        const untiledRect = window.untiledRect;
+
         Twm.untile(window, {
             restoreFullPos: false,
             skipAnim: this._wasMaximizedOnStart
         });
 
         this._onMoveStarted(window, grabOp);
+        this._untiledRect = untiledRect;
     }
 
     /**

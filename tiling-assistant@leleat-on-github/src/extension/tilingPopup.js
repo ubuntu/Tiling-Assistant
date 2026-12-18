@@ -70,7 +70,9 @@ export const TilingSwitcherPopup = GObject.registerClass({
      * @returns if the popup was successfully shown.
      */
     show(tileGroup) {
-        this._monitor = tileGroup[0]?.get_monitor() ?? global.display.get_current_monitor();
+        this._monitor = tileGroup.length
+            ? Twm.getMonitorFor(tileGroup[0])
+            : global.display.get_current_monitor();
 
         if (!this._items.length)
             return false;

@@ -626,6 +626,18 @@ export class TilingWindowManager {
     }
 
     /**
+     * @param {Meta.Window} window a Meta.Window.
+     * @returns {number} the monitor of `window`. For a tiled window, that is
+     *      the monitor of its tiledRect: until the client applies the tile,
+     *      the window itself can still be elsewhere.
+     */
+    static getMonitorFor(window) {
+        return window.tiledRect
+            ? global.display.get_monitor_index_for_rect(window.tiledRect.meta)
+            : window.get_monitor();
+    }
+
+    /**
      * Gets the top most tiled window group; that means they complement each
      * other and don't intersect. This may differ from the TileGroupManager's
      * *tracked* tile groups since floating windows may overlap some tiled
@@ -662,11 +674,10 @@ export class TilingWindowManager {
 
             const ignoredWindows = [];
             const mon = monitor ??
-                global.display.focus_window?.get_monitor() ??
-                openWindows[0].get_monitor();
+                this.getMonitorFor(global.display.focus_window ?? openWindows[0]);
 
             for (const window of openWindows) {
-                if (window.get_monitor() !== mon)
+                if (this.getMonitorFor(window) !== mon)
                     continue;
 
                 // Ignore non-tiled windows, which are always-on-top, for the
@@ -1123,7 +1134,8 @@ export class TilingWindowManager {
             return;
 
         const tRects = topTileGroup.map(w => this.getOccupiedRect(w));
-        const monitor = topTileGroup[0]?.get_monitor(); // for the grace period
+        // for the grace period
+        const monitor = topTileGroup.length ? this.getMonitorFor(topTileGroup[0]) : null;
         const freeSpace = this.getFreeScreen(tRects, monitor);
         if (!freeSpace)
             return;
@@ -1242,11 +1254,10 @@ export class TilingWindowManager {
         const ignoredWindows = [];
         const result = [];
         const mon = monitor ??
-            global.display.focus_window?.get_monitor() ??
-            openWindows[0].get_monitor();
+            this.getMonitorFor(global.display.focus_window ?? openWindows[0]);
 
         for (const window of openWindows) {
-            if (window.get_monitor() !== mon)
+            if (this.getMonitorFor(window) !== mon)
                 continue;
 
             if (window.is_above() && !window.isTiled)
@@ -1313,11 +1324,10 @@ export class TilingWindowManager {
         const topTiledWindows = [];
         const ignoredWindows = [];
         const mon = monitor ??
-            global.display.focus_window?.get_monitor() ??
-            openWindows[0].get_monitor();
+            this.getMonitorFor(global.display.focus_window ?? openWindows[0]);
 
         for (const window of openWindows) {
-            if (window.get_monitor() !== mon)
+            if (this.getMonitorFor(window) !== mon)
                 continue;
 
             if (window.is_above() && !window.isTiled)

@@ -207,6 +207,7 @@ export class TilingWindowManager {
 
         if (maximize && !Settings.getBoolean('maximize-with-gap')) {
             window.tiledRect = null;
+            window.tiledWorkspace = null;
             // It's possible for a window to maximize() to the wrong monitor.
             // This is very easy to reproduce when dragging a window on the
             // lower half with Super + LMB.
@@ -219,6 +220,7 @@ export class TilingWindowManager {
         // Workaround for windows which can't be resized freely...
         // For ex. which only resize in full rows/columns like gnome-terminal
         window.tiledRect = newRect.copy();
+        window.tiledWorkspace = window.get_workspace();
 
         const { x, y, width, height } = newRect.addGaps(workArea, monitor);
 
@@ -390,6 +392,7 @@ export class TilingWindowManager {
         window.isTiled = false;
         window.tiledRect = null;
         window.untiledRect = null;
+        window.tiledWorkspace = null;
 
         this.deleteTilingState(window);
     }
@@ -404,6 +407,7 @@ export class TilingWindowManager {
         tileGroup.forEach(w => {
             this._blockTilingSignalsFor(w);
             w.change_workspace(workspace);
+            w.tiledWorkspace = w.get_workspace();
             this._unblockTilingSignalsFor(w);
         });
     }
@@ -1486,6 +1490,12 @@ export class TilingWindowManager {
      * monitor etc... there are too many open questions. Instead just untile
      * and leave it up to the user to re-tile a window.
      *
+     * The signal doesn't tell why the workspace changed: until the client
+     * applies the size tile() asked for, the window can pass another monitor
+     * and, with workspaces only on the primary monitor, another workspace. So
+     * only untile a window that has left the workspace it was tiled on, or
+     * whose monitor's work area no longer holds its tiledRect.
+     *
      * @param {Meta.Window} window
      */
     static _onWindowWorkspaceChanged(window) {
@@ -1497,8 +1507,15 @@ export class TilingWindowManager {
             return;
         }
 
-        if (this._ignoreWsChange || this._windowsBeingTiled.has(window))
+        if (this._windowsBeingTiled.has(window))
             return;
+
+        // Inserting a workspace moves the windows on the following workspaces
+        // to the next one, with their tiles.
+        if (this._ignoreWsChange) {
+            window.tiledWorkspace = window.get_workspace();
+            return;
+        }
 
         if (this.isMaximized(window)) {
             const wA = window.get_work_area_for_monitor(window.get_monitor());
@@ -1508,6 +1525,17 @@ export class TilingWindowManager {
 
             this.tile(window, workArea, { openTilingPopup: false, skipAnim: true }).catch(logError);
         } else if (window.isTiled) {
+            // Mutter puts a window on all workspaces while it is on a monitor
+            // without workspaces of its own; on any other, the user did.
+            const madeSticky = window.is_on_all_workspaces() &&
+                !(Meta.prefs_get_workspaces_only_on_primary() &&
+                  window.get_monitor() !== global.display.get_primary_monitor());
+            const workArea = new Rect(window.get_work_area_current_monitor());
+            if (!madeSticky &&
+                window.get_workspace() === window.tiledWorkspace &&
+                workArea.containsRect(window.tiledRect))
+                return;
+
             this.untile(window, { restoreFullPos: false, clampToWorkspace: true, skipAnim: Main.overview.visible });
         }
     }

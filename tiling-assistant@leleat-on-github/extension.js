@@ -279,6 +279,7 @@ export default class TilingAssistantExtension extends Extension {
             delete w.isTiled;
             delete w.tiledRect;
             delete w.untiledRect;
+            delete w.tiledWorkspace;
         });
     }
 
@@ -375,6 +376,7 @@ export default class TilingAssistantExtension extends Extension {
                 window.isTiled = isTiled;
                 window.tiledRect = jsToRect(tiledRect);
                 window.untiledRect = jsToRect(untiledRect);
+                window.tiledWorkspace = window.tiledRect ? window.get_workspace() : null;
             }
 
 

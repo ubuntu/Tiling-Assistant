@@ -163,6 +163,7 @@ export class TilingWindowManager {
 
         const wasTiled = window.isTiled;
         const wasMaximized = window.maximizedHorizontally || window.maximizedVertically;
+        const wasFullscreen = window.is_fullscreen();
 
         if (wasMaximized && window.unmaximize.length > 0)
             window.unmaximize(Util.getMaximizedFlags(window));
@@ -266,9 +267,31 @@ export class TilingWindowManager {
         // to workaround that by first only moving the window and then resizing it. That
         // workaround was already necessary under Wayland because of some apps. E. g.
         // first tiling Nautilus and then Firefox using the Tiling Popup.
-        window.move_to_monitor(monitor);
-        window.move_frame(true, x, y);
-        window.move_resize_frame(true, x, y, width, height);
+        //
+        // Within a monitor, a window whose size limits are known is moved and
+        // resized in one request instead, see _getAllowedSize(). Moving first
+        // is still needed for a tile on another monitor, as Mutter adapts the
+        // window to its scale (#289) and remembers it for monitor changes only
+        // after a move by the user that takes effect at once, and before
+        // maximizing a window that just left a maximized or fullscreen state,
+        // as Mutter maximizes it from the last rect it applied, which then
+        // only changes once the client has acked the new state.
+        const maximizesAgain = (wasMaximized || wasFullscreen) &&
+            ((verticalMaximize && !window.maximizedVertically) ||
+             (horizontalMaximize && !window.maximizedHorizontally));
+        const allowedSize = monitor === window.get_monitor() && !maximizesAgain
+            ? this._getAllowedSize(window, width, height)
+            : null;
+        const staysOnMonitor = allowedSize &&
+            global.display.get_monitor_index_for_rect(
+                new Mtk.Rectangle({ x, y, ...allowedSize })) === monitor;
+        if (staysOnMonitor) {
+            window.move_resize_frame(true, x, y, allowedSize.width, allowedSize.height);
+        } else {
+            window.move_to_monitor(monitor);
+            window.move_frame(true, x, y);
+            window.move_resize_frame(true, x, y, width, height);
+        }
 
         if (verticalMaximize) {
             if (window.set_maximize_flags)
@@ -1026,6 +1049,39 @@ export class TilingWindowManager {
             case 'tile-bottomright-quarter-ignore-ta':
                 return workArea.getUnitAt(1, workArea.width / 2, Orientation.V).getUnitAt(1, workArea.height / 2, Orientation.H);
         }
+    }
+
+    /**
+     * Gets the requested size within the size limits of a Wayland window, or
+     * null for other windows and where Mutter doesn't tell the limits (before
+     * Mutter 50).
+     *
+     * On Wayland a move alone takes effect at once while a resize waits for
+     * the client, so moving before resizing shows the old size at the new
+     * position, possibly on another monitor. Moving and resizing in one
+     * request needs a size that Mutter doesn't change: it resizes a user
+     * operation from the current position, which would leave the window
+     * there.
+     */
+    static _getAllowedSize(window, width, height) {
+        if (window.get_client_type() !== Meta.WindowClientType.WAYLAND ||
+                !window.get_min_size)
+            return null;
+
+        // Like Mutter's constraints, compare the frame with the limits
+        // converted from client sizes.
+        const toFrameSize = ([hasLimit, limitWidth, limitHeight], noLimit) =>
+            hasLimit
+                ? window.client_rect_to_frame_rect(
+                    new Mtk.Rectangle({ width: limitWidth, height: limitHeight }))
+                : { width: noLimit, height: noLimit };
+        const min = toFrameSize(window.get_min_size(), 0);
+        const max = toFrameSize(window.get_max_size(), Infinity);
+
+        return {
+            width: Math.min(Math.max(width, min.width), max.width),
+            height: Math.min(Math.max(height, min.height), max.height)
+        };
     }
 
     /**

@@ -26,6 +26,8 @@ export class TilingWindowManager {
          */
         this._tileStates = new Map();
 
+        this._windowsBeingTiled = new Set();
+
         const assertExistenceFor = window => {
             window.assertExistence = () => {};
 
@@ -78,6 +80,7 @@ export class TilingWindowManager {
 
         this._tileGroups.clear();
         this._tileStates.clear();
+        this._windowsBeingTiled.clear();
 
         if (this._openAppTiledTimerId) {
             GLib.Source.remove(this._openAppTiledTimerId);
@@ -151,7 +154,13 @@ export class TilingWindowManager {
      * @param {boolean} [param.fakeTile=false] don't create a new tile group, don't
      *      emit 'tiled' signal or open the Tiling Popup
      */
-    static async tile(window, newRect, {
+    static async tile(window, newRect, params = {}) {
+        const popupRect = this._whileTiling(window, () => this._tile(window, newRect, params));
+        if (popupRect)
+            await this.tryOpeningTilingPopup(window, popupRect);
+    }
+
+    static _tile(window, newRect, {
         openTilingPopup = true,
         ignoreTA = false,
         monitorNr = null,
@@ -303,8 +312,10 @@ export class TilingWindowManager {
             this.saveTileState(window);
 
             if (openTilingPopup)
-                await this.tryOpeningTilingPopup(window, { x, y, width, height });
+                return { x, y, width, height };
         }
+
+        return null;
     }
 
     /**
@@ -318,7 +329,11 @@ export class TilingWindowManager {
      * @param {boolean} [params.skipAnim=false] decides, if we skip the until animation.
      * @param {boolean} [params.clampToWorkspace=false]
      */
-    static untile(window, { restoreFullPos = true, skipAnim = false, clampToWorkspace = false } = {}) {
+    static untile(window, params = {}) {
+        this._whileTiling(window, () => this._untile(window, params));
+    }
+
+    static _untile(window, { restoreFullPos = true, skipAnim = false, clampToWorkspace = false } = {}) {
         const wasMaximized = window.maximizedHorizontally || window.maximizedVertically;
 
         if (wasMaximized && window.unmaximize.length > 0)
@@ -1334,6 +1349,23 @@ export class TilingWindowManager {
     }
 
     /**
+     * Runs `func` with the workspace-changed handler ignoring `window`: on
+     * their way, tile() and untile() can take a window across monitors and
+     * workspaces while it is still tiled, at once for X11 windows.
+     */
+    static _whileTiling(window, func) {
+        if (this._windowsBeingTiled.has(window))
+            return func();
+
+        this._windowsBeingTiled.add(window);
+        try {
+            return func();
+        } finally {
+            this._windowsBeingTiled.delete(window);
+        }
+    }
+
+    /**
      * Blocks all tiling signals for a window.
      *
      * @param {Meta.Window} window
@@ -1465,7 +1497,7 @@ export class TilingWindowManager {
             return;
         }
 
-        if (this._ignoreWsChange)
+        if (this._ignoreWsChange || this._windowsBeingTiled.has(window))
             return;
 
         if (this.isMaximized(window)) {

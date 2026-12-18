@@ -26,6 +26,8 @@ export class TilingWindowManager {
          */
         this._tileStates = new Map();
 
+        this._windowsBeingTiled = new Set();
+
         const assertExistenceFor = window => {
             window.assertExistence = () => {};
 
@@ -78,6 +80,7 @@ export class TilingWindowManager {
 
         this._tileGroups.clear();
         this._tileStates.clear();
+        this._windowsBeingTiled.clear();
 
         if (this._openAppTiledTimerId) {
             GLib.Source.remove(this._openAppTiledTimerId);
@@ -151,7 +154,13 @@ export class TilingWindowManager {
      * @param {boolean} [param.fakeTile=false] don't create a new tile group, don't
      *      emit 'tiled' signal or open the Tiling Popup
      */
-    static async tile(window, newRect, {
+    static async tile(window, newRect, params = {}) {
+        const popupRect = this._whileTiling(window, () => this._tile(window, newRect, params));
+        if (popupRect)
+            await this.tryOpeningTilingPopup(window, popupRect);
+    }
+
+    static _tile(window, newRect, {
         openTilingPopup = true,
         ignoreTA = false,
         monitorNr = null,
@@ -198,6 +207,7 @@ export class TilingWindowManager {
 
         if (maximize && !Settings.getBoolean('maximize-with-gap')) {
             window.tiledRect = null;
+            window.tiledWorkspace = null;
             // It's possible for a window to maximize() to the wrong monitor.
             // This is very easy to reproduce when dragging a window on the
             // lower half with Super + LMB.
@@ -210,6 +220,7 @@ export class TilingWindowManager {
         // Workaround for windows which can't be resized freely...
         // For ex. which only resize in full rows/columns like gnome-terminal
         window.tiledRect = newRect.copy();
+        window.tiledWorkspace = window.get_workspace();
 
         const { x, y, width, height } = newRect.addGaps(workArea, monitor);
 
@@ -303,8 +314,10 @@ export class TilingWindowManager {
             this.saveTileState(window);
 
             if (openTilingPopup)
-                await this.tryOpeningTilingPopup(window, { x, y, width, height });
+                return { x, y, width, height };
         }
+
+        return null;
     }
 
     /**
@@ -318,7 +331,11 @@ export class TilingWindowManager {
      * @param {boolean} [params.skipAnim=false] decides, if we skip the until animation.
      * @param {boolean} [params.clampToWorkspace=false]
      */
-    static untile(window, { restoreFullPos = true, skipAnim = false, clampToWorkspace = false } = {}) {
+    static untile(window, params = {}) {
+        this._whileTiling(window, () => this._untile(window, params));
+    }
+
+    static _untile(window, { restoreFullPos = true, skipAnim = false, clampToWorkspace = false } = {}) {
         const wasMaximized = window.maximizedHorizontally || window.maximizedVertically;
 
         if (wasMaximized && window.unmaximize.length > 0)
@@ -375,6 +392,7 @@ export class TilingWindowManager {
         window.isTiled = false;
         window.tiledRect = null;
         window.untiledRect = null;
+        window.tiledWorkspace = null;
 
         this.deleteTilingState(window);
     }
@@ -389,6 +407,7 @@ export class TilingWindowManager {
         tileGroup.forEach(w => {
             this._blockTilingSignalsFor(w);
             w.change_workspace(workspace);
+            w.tiledWorkspace = w.get_workspace();
             this._unblockTilingSignalsFor(w);
         });
     }
@@ -607,6 +626,18 @@ export class TilingWindowManager {
     }
 
     /**
+     * @param {Meta.Window} window a Meta.Window.
+     * @returns {number} the monitor of `window`. For a tiled window, that is
+     *      the monitor of its tiledRect: until the client applies the tile,
+     *      the window itself can still be elsewhere.
+     */
+    static getMonitorFor(window) {
+        return window.tiledRect
+            ? global.display.get_monitor_index_for_rect(window.tiledRect.meta)
+            : window.get_monitor();
+    }
+
+    /**
      * Gets the top most tiled window group; that means they complement each
      * other and don't intersect. This may differ from the TileGroupManager's
      * *tracked* tile groups since floating windows may overlap some tiled
@@ -643,11 +674,10 @@ export class TilingWindowManager {
 
             const ignoredWindows = [];
             const mon = monitor ??
-                global.display.focus_window?.get_monitor() ??
-                openWindows[0].get_monitor();
+                this.getMonitorFor(global.display.focus_window ?? openWindows[0]);
 
             for (const window of openWindows) {
-                if (window.get_monitor() !== mon)
+                if (this.getMonitorFor(window) !== mon)
                     continue;
 
                 // Ignore non-tiled windows, which are always-on-top, for the
@@ -1104,7 +1134,8 @@ export class TilingWindowManager {
             return;
 
         const tRects = topTileGroup.map(w => this.getOccupiedRect(w));
-        const monitor = topTileGroup[0]?.get_monitor(); // for the grace period
+        // for the grace period
+        const monitor = topTileGroup.length ? this.getMonitorFor(topTileGroup[0]) : null;
         const freeSpace = this.getFreeScreen(tRects, monitor);
         if (!freeSpace)
             return;
@@ -1223,11 +1254,10 @@ export class TilingWindowManager {
         const ignoredWindows = [];
         const result = [];
         const mon = monitor ??
-            global.display.focus_window?.get_monitor() ??
-            openWindows[0].get_monitor();
+            this.getMonitorFor(global.display.focus_window ?? openWindows[0]);
 
         for (const window of openWindows) {
-            if (window.get_monitor() !== mon)
+            if (this.getMonitorFor(window) !== mon)
                 continue;
 
             if (window.is_above() && !window.isTiled)
@@ -1294,11 +1324,10 @@ export class TilingWindowManager {
         const topTiledWindows = [];
         const ignoredWindows = [];
         const mon = monitor ??
-            global.display.focus_window?.get_monitor() ??
-            openWindows[0].get_monitor();
+            this.getMonitorFor(global.display.focus_window ?? openWindows[0]);
 
         for (const window of openWindows) {
-            if (window.get_monitor() !== mon)
+            if (this.getMonitorFor(window) !== mon)
                 continue;
 
             if (window.is_above() && !window.isTiled)
@@ -1331,6 +1360,23 @@ export class TilingWindowManager {
         }
 
         return topTiledWindows;
+    }
+
+    /**
+     * Runs `func` with the workspace-changed handler ignoring `window`: on
+     * their way, tile() and untile() can take a window across monitors and
+     * workspaces while it is still tiled, at once for X11 windows.
+     */
+    static _whileTiling(window, func) {
+        if (this._windowsBeingTiled.has(window))
+            return func();
+
+        this._windowsBeingTiled.add(window);
+        try {
+            return func();
+        } finally {
+            this._windowsBeingTiled.delete(window);
+        }
     }
 
     /**
@@ -1454,6 +1500,12 @@ export class TilingWindowManager {
      * monitor etc... there are too many open questions. Instead just untile
      * and leave it up to the user to re-tile a window.
      *
+     * The signal doesn't tell why the workspace changed: until the client
+     * applies the size tile() asked for, the window can pass another monitor
+     * and, with workspaces only on the primary monitor, another workspace. So
+     * only untile a window that has left the workspace it was tiled on, or
+     * whose monitor's work area no longer holds its tiledRect.
+     *
      * @param {Meta.Window} window
      */
     static _onWindowWorkspaceChanged(window) {
@@ -1465,8 +1517,15 @@ export class TilingWindowManager {
             return;
         }
 
-        if (this._ignoreWsChange)
+        if (this._windowsBeingTiled.has(window))
             return;
+
+        // Inserting a workspace moves the windows on the following workspaces
+        // to the next one, with their tiles.
+        if (this._ignoreWsChange) {
+            window.tiledWorkspace = window.get_workspace();
+            return;
+        }
 
         if (this.isMaximized(window)) {
             const wA = window.get_work_area_for_monitor(window.get_monitor());
@@ -1476,6 +1535,17 @@ export class TilingWindowManager {
 
             this.tile(window, workArea, { openTilingPopup: false, skipAnim: true }).catch(logError);
         } else if (window.isTiled) {
+            // Mutter puts a window on all workspaces while it is on a monitor
+            // without workspaces of its own; on any other, the user did.
+            const madeSticky = window.is_on_all_workspaces() &&
+                !(Meta.prefs_get_workspaces_only_on_primary() &&
+                  window.get_monitor() !== global.display.get_primary_monitor());
+            const workArea = new Rect(window.get_work_area_current_monitor());
+            if (!madeSticky &&
+                window.get_workspace() === window.tiledWorkspace &&
+                workArea.containsRect(window.tiledRect))
+                return;
+
             this.untile(window, { restoreFullPos: false, clampToWorkspace: true, skipAnim: Main.overview.visible });
         }
     }

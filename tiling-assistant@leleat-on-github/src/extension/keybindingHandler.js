@@ -61,7 +61,7 @@ export default class TilingKeybindingHandler {
         }
 
         const window = global.display.focus_window;
-        if (!window)
+        if (!window || window.get_monitor() === -1)
             return;
 
         // Auto-tile: tile to empty space. If there's none: untile,

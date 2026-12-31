@@ -225,6 +225,46 @@ export const TilingSwitcherPopup = GObject.registerClass({
             return super.vfunc_button_press_event(buttonEvent);
     }
 
+    /**
+     * @param {Function} undo restore the window that opened the popup.
+     */
+    enableUndo(undo) {
+        if (MajorShellVersion < 50)
+            return;
+
+        // The initial shortcut's Super release can arrive after show().
+        // Only arm on a new press, and cancel on any other key.
+        let superPressed = false;
+        const keys = new Clutter.KeyController();
+        keys.connect('key-press', controller => {
+            const [, key] = controller.get_key();
+            const [, held] = controller.get_state();
+            const isSuper = key === Clutter.KEY_Super_L || key === Clutter.KEY_Super_R;
+            superPressed = isSuper && held === 0;
+            return Clutter.EVENT_PROPAGATE;
+        });
+
+        // Mutter can consume the overlay key release. The modifier change
+        // still reaches the popup even when the key release doesn't.
+        keys.connect('modifier-change', controller => {
+            const [, held] = controller.get_state();
+            if (superPressed && held === 0 && this._haveModal) {
+                this.fadeAndDestroy();
+                undo();
+            }
+            if (held !== Clutter.ModifierType.MOD4_MASK)
+                superPressed = false;
+            return Clutter.EVENT_PROPAGATE;
+        });
+        this.add_action(keys);
+        this.connect('captured-event', (_actor, event) => {
+            if ([Clutter.EventType.BUTTON_PRESS, Clutter.EventType.TOUCH_BEGIN,
+                Clutter.EventType.SCROLL].includes(event.type()))
+                superPressed = false;
+            return Clutter.EVENT_PROPAGATE;
+        });
+    }
+
     _keyPressHandler(keysym) {
         const moveUp = Util.isDirection(keysym, Direction.N);
         const moveDown = Util.isDirection(keysym, Direction.S);

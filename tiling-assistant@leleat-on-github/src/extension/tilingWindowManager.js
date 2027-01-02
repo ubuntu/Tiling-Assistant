@@ -145,6 +145,7 @@ export class TilingWindowManager {
      *      Popup after the window is tiled and there is unambiguous free
      *      screen space.
      * @param {boolean} [param.ignoreTA=false]
+     * @param {Function} [param.undo] reverse a keyboard tile from its first popup.
      * @param {number} [param.monitorNr=null]
      * @param {boolean} [param.skipAnim=false] decides, if we skip the tile animation.
      * @param {boolean} [param.tileGroup=null] forces the creation of this tile group.
@@ -153,6 +154,7 @@ export class TilingWindowManager {
      */
     static async tile(window, newRect, {
         openTilingPopup = true,
+        undo = null,
         ignoreTA = false,
         monitorNr = null,
         skipAnim = false,
@@ -303,7 +305,7 @@ export class TilingWindowManager {
             this.saveTileState(window);
 
             if (openTilingPopup)
-                await this.tryOpeningTilingPopup(window, { x, y, width, height });
+                await this.tryOpeningTilingPopup(window, { x, y, width, height }, undo);
         }
     }
 
@@ -1083,11 +1085,13 @@ export class TilingWindowManager {
      *
      * @param {Meta.Window} [window=null] the window which was just tiled.
      * @param {Rect} [targetRect=null] the size the `window` was tiled to.
+     * @param {Function} [undo=null] reverse the tile that opened this popup.
      */
-    static async tryOpeningTilingPopup(window = null, targetRect = null) {
+    static async tryOpeningTilingPopup(window = null, targetRect = null, undo = null) {
         if (!Settings.getBoolean('enable-tiling-popup'))
             return;
 
+        const tile = window?.tiledRect;
         if (window) {
             try {
                 await this._waitForWindowToSettle(window, targetRect);
@@ -1111,8 +1115,14 @@ export class TilingWindowManager {
 
         const TilingPopup = await import('./tilingPopup.js');
         const popup = new TilingPopup.TilingSwitcherPopup(openWindows, freeSpace);
-        if (!popup.show(topTileGroup))
+        if (!popup.show(topTileGroup)) {
             popup.destroy();
+        } else if (undo) {
+            popup.enableUndo(() => {
+                if (this._signals && window.tiledRect === tile)
+                    undo();
+            });
+        }
     }
 
     /**
@@ -1125,10 +1135,36 @@ export class TilingWindowManager {
         const workArea = window.get_work_area_current_monitor();
         const equalsWA = rect.equal(workArea);
         const equalsTile = window.tiledRect && rect.equal(window.tiledRect);
-        if (window.isTiled && equalsTile || this.isMaximized(window) && equalsWA)
+        if (window.isTiled && equalsTile || this.isMaximized(window) && equalsWA) {
             this.untile(window, params);
-        else
-            this.tile(window, rect, params).catch(logError);
+            return;
+        }
+
+        // untiledRect can predate several keyboard tiles. Undo only the last
+        // one, keeping the older floating geometry for Restore Window Size.
+        const previousTile = window.tiledRect?.copy() ??
+            (this.isMaximized(window) ? new Rect(workArea) : null);
+        const frame = new Rect(window.get_frame_rect());
+        const monitor = window.get_monitor();
+        const workspace = window.get_workspace();
+        const above = window.is_above();
+        const id = window.get_id();
+        const undo = () => {
+            if (this._getWindow(id) !== window || window.get_monitor() !== monitor ||
+                    window.get_workspace() !== workspace ||
+                    global.workspace_manager.get_active_workspace() !== workspace)
+                return;
+
+            if (previousTile) {
+                this.tile(window, previousTile, { openTilingPopup: false }).catch(logError);
+            } else {
+                window.untiledRect = frame;
+                this.untile(window);
+            }
+            if (above)
+                window.make_above();
+        };
+        this.tile(window, rect, { ...params, undo }).catch(logError);
     }
 
     /**
